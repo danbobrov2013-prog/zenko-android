@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "NEXUS OS"
+rootProject.name = "VELORA OS"
 include(":app")
