@@ -216,11 +216,11 @@ private fun HomeScreen(widgetHost: AppWidgetHost) {
         mutableStateOf(preferences.getString("quick_note", "") ?: "")
     }
     var widgetIds by remember {
-        mutableStateOf(
+        mutableStateOf<List<Int>>(
             preferences.getString("android_widget_ids", "")
                 ?.split("|")
                 ?.mapNotNull { it.toIntOrNull() }
-                ?: emptyList()
+                ?: emptyList<Int>()
         )
     }
     var pendingWidgetId by remember { mutableIntStateOf(-1) }
