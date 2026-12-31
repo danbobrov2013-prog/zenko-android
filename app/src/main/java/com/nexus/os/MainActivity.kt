@@ -1,6 +1,9 @@
 package com.nexus.os
 
+import android.app.Activity
 import android.app.role.RoleManager
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -18,6 +21,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -91,15 +95,28 @@ private fun applyVisualTheme(theme: String) {
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var widgetHost: AppWidgetHost
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        widgetHost = AppWidgetHost(this, 0x56454C)
         window.statusBarColor = android.graphics.Color.rgb(9, 13, 24)
         window.navigationBarColor = android.graphics.Color.rgb(9, 13, 24)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Ink, surface = Panel)) {
-                HomeScreen()
+                HomeScreen(widgetHost)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        widgetHost.startListening()
+    }
+
+    override fun onStop() {
+        widgetHost.stopListening()
+        super.onStop()
     }
 }
 
@@ -164,7 +181,7 @@ private fun launchInstalledApp(context: Context, app: InstalledApp) {
 }
 
 @Composable
-private fun HomeScreen() {
+private fun HomeScreen(widgetHost: AppWidgetHost) {
     val context = LocalContext.current
     val preferences = remember {
         context.getSharedPreferences("nexus_settings", Context.MODE_PRIVATE)
@@ -197,6 +214,18 @@ private fun HomeScreen() {
     }
     var quickNote by remember {
         mutableStateOf(preferences.getString("quick_note", "") ?: "")
+    }
+    var widgetIds by remember {
+        mutableStateOf(
+            preferences.getString("android_widget_ids", "")
+                ?.split("|")
+                ?.mapNotNull { it.toIntOrNull() }
+                ?: emptyList()
+        )
+    }
+    var pendingWidgetId by remember { mutableIntStateOf(-1) }
+    var desktopPage by remember {
+        mutableIntStateOf(preferences.getInt("desktop_page", 0).coerceAtLeast(0))
     }
     var editHomeApps by remember { mutableStateOf(false) }
     var draggingPackage by remember { mutableStateOf<String?>(null) }
@@ -257,6 +286,79 @@ private fun HomeScreen() {
         }
     }
 
+    fun saveWidgetIds(ids: List<Int>) {
+        widgetIds = ids.distinct()
+        preferences.edit().putString("android_widget_ids", widgetIds.joinToString("|")).apply()
+    }
+
+    fun keepWidget(id: Int) {
+        if (!widgetIds.contains(id)) saveWidgetIds(widgetIds + id)
+    }
+
+    fun removeWidget(id: Int) {
+        saveWidgetIds(widgetIds.filterNot { it == id })
+        widgetHost.deleteAppWidgetId(id)
+    }
+
+    fun removeAllWidgets() {
+        widgetIds.forEach { widgetHost.deleteAppWidgetId(it) }
+        saveWidgetIds(emptyList())
+    }
+
+    val configureWidgetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && pendingWidgetId >= 0) {
+            keepWidget(pendingWidgetId)
+        } else if (pendingWidgetId >= 0) {
+            widgetHost.deleteAppWidgetId(pendingWidgetId)
+        }
+        pendingWidgetId = -1
+    }
+
+    val widgetPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val returnedId = result.data?.getIntExtra(
+                AppWidgetManager.EXTRA_APPWIDGET_ID,
+                pendingWidgetId
+            ) ?: pendingWidgetId
+            pendingWidgetId = returnedId
+            val providerInfo = AppWidgetManager.getInstance(context).getAppWidgetInfo(returnedId)
+            if (providerInfo == null) {
+                widgetHost.deleteAppWidgetId(returnedId)
+                pendingWidgetId = -1
+                android.widget.Toast.makeText(context, "Не удалось добавить виджет", android.widget.Toast.LENGTH_SHORT).show()
+            } else if (providerInfo.configure != null) {
+                val configureIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+                    .setComponent(providerInfo.configure)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, returnedId)
+                configureWidgetLauncher.launch(configureIntent)
+            } else {
+                keepWidget(returnedId)
+                pendingWidgetId = -1
+            }
+        } else if (pendingWidgetId >= 0) {
+            widgetHost.deleteAppWidgetId(pendingWidgetId)
+            pendingWidgetId = -1
+        }
+    }
+
+    val addAndroidWidget: () -> Unit = {
+        val newId = widgetHost.allocateAppWidgetId()
+        pendingWidgetId = newId
+        val pickIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, newId)
+        try {
+            widgetPickerLauncher.launch(pickIntent)
+        } catch (_: Exception) {
+            widgetHost.deleteAppWidgetId(newId)
+            pendingWidgetId = -1
+            android.widget.Toast.makeText(context, "Системный выбор виджетов недоступен", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     val roleRequest = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
@@ -307,6 +409,21 @@ private fun HomeScreen() {
         installedApps.firstOrNull { it.packageName == packageName }
     }
     val visibleDrawerApps = installedApps.filter { it.title.contains(query, true) }
+    val appsPerDesktopPage = homeGridColumns * 2
+    val desktopPageCount = maxOf(
+        2,
+        ((visibleHomeApps.size + appsPerDesktopPage - 1) / appsPerDesktopPage)
+    ).coerceAtMost(5)
+    val appsOnDesktopPage = visibleHomeApps
+        .drop(desktopPage * appsPerDesktopPage)
+        .take(appsPerDesktopPage)
+
+    LaunchedEffect(desktopPageCount) {
+        if (desktopPage >= desktopPageCount) {
+            desktopPage = desktopPageCount - 1
+            preferences.edit().putInt("desktop_page", desktopPage).apply()
+        }
+    }
 
     BackHandler(
         enabled = isLocked || showQuickSettings || currentPage != "home" || editHomeApps
@@ -392,6 +509,9 @@ private fun HomeScreen() {
                         context.startActivity(Intent(Settings.ACTION_SETTINGS))
                     },
                     onPreviewLock = { isLocked = true },
+                    widgetCount = widgetIds.size,
+                    onAddWidget = addAndroidWidget,
+                    onRemoveAllWidgets = ::removeAllWidgets,
                     onBack = { currentPage = "home" }
                 )
             }
@@ -475,6 +595,47 @@ private fun HomeScreen() {
                         Text(day, color = Color(0xFFC7D5E4), fontSize = 13.sp)
                     }
 
+                    if (widgetIds.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("ANDROID WIDGETS", color = Grey, fontSize = 9.sp, letterSpacing = 1.6.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text("＋ ДОБАВИТЬ", color = Blue, fontSize = 9.sp,
+                                modifier = Modifier.clickable(onClick = addAndroidWidget).padding(5.dp))
+                        }
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            widgetIds.forEach { widgetId ->
+                                AndroidWidgetCard(
+                                    widgetHost = widgetHost,
+                                    widgetId = widgetId,
+                                    onRemove = { removeWidget(widgetId) }
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(Panel, RoundedCornerShape(14.dp))
+                                .clickable(onClick = addAndroidWidget)
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("＋", color = Blue, fontSize = 20.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Добавить Android-виджет", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Календарь, погода, часы и другие виджеты из установленных приложений", color = Grey, fontSize = 9.sp)
+                            }
+                            Text("›", color = Blue, fontSize = 22.sp)
+                        }
+                    }
+
                     Spacer(Modifier.height(15.dp))
                     if (showNotesWidget) {
                         Spacer(Modifier.height(17.dp))
@@ -546,59 +707,102 @@ private fun HomeScreen() {
                     }
                     Spacer(Modifier.height(9.dp))
 
-                    if (visibleHomeApps.isEmpty()) {
-                        Column(
-                            Modifier.weight(1f).fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text("На рабочем столе пока пусто", color = Color.White, fontSize = 15.sp)
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                "Открой «Приложения» и добавь значки в избранное.",
-                                color = Grey,
-                                fontSize = 11.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(homeGridColumns),
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(visibleHomeApps, key = { it.packageName }) { app ->
-                                DesktopAppTile(
-                                    app = app,
-                                    showLabel = showAppLabels,
-                                    editMode = editHomeApps,
-                                    isDragging = draggingPackage == app.packageName,
-                                    itemBounds = itemBounds,
-                                    onDragStart = {
-                                        draggingPackage = app.packageName
-                                        dragCenter = itemBounds[app.packageName]?.center ?: Offset.Zero
-                                        lastDragTarget = app.packageName
-                                    },
-                                    onDrag = { change, amount ->
+                    Box(
+                        Modifier.weight(1f)
+                            .fillMaxWidth()
+                            .pointerInput(desktopPage, desktopPageCount) {
+                                var dragDistance = 0f
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        dragDistance += dragAmount
                                         change.consume()
-                                        dragCenter += amount
-                                        val target = itemBounds.entries.firstOrNull { entry ->
-                                            entry.key != app.packageName && entry.value.contains(dragCenter)
-                                        }?.key
-                                        if (target != null && target != lastDragTarget) {
-                                            val current = draggingPackage
-                                            if (current != null) moveHomeApp(current, target)
-                                            lastDragTarget = target
-                                        }
                                     },
                                     onDragEnd = {
-                                        draggingPackage = null
-                                        lastDragTarget = null
+                                        if (dragDistance < -48f && desktopPage < desktopPageCount - 1) {
+                                            desktopPage += 1
+                                            preferences.edit().putInt("desktop_page", desktopPage).apply()
+                                        } else if (dragDistance > 48f && desktopPage > 0) {
+                                            desktopPage -= 1
+                                            preferences.edit().putInt("desktop_page", desktopPage).apply()
+                                        }
+                                        dragDistance = 0f
                                     },
-                                    onClick = { launchInstalledApp(context, app) }
+                                    onDragCancel = { dragDistance = 0f }
                                 )
                             }
+                    ) {
+                        if (appsOnDesktopPage.isEmpty()) {
+                            Column(
+                                Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text("Эта страница свободна", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(7.dp))
+                                Text(
+                                    "Добавь сюда приложения через каталог или размести Android-виджет выше.",
+                                    color = Grey,
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(homeGridColumns),
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(appsOnDesktopPage, key = { it.packageName }) { app ->
+                                    DesktopAppTile(
+                                        app = app,
+                                        showLabel = showAppLabels,
+                                        editMode = editHomeApps,
+                                        isDragging = draggingPackage == app.packageName,
+                                        itemBounds = itemBounds,
+                                        onDragStart = {
+                                            draggingPackage = app.packageName
+                                            dragCenter = itemBounds[app.packageName]?.center ?: Offset.Zero
+                                            lastDragTarget = app.packageName
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragCenter += amount
+                                            val target = itemBounds.entries.firstOrNull { entry ->
+                                                entry.key != app.packageName && entry.value.contains(dragCenter)
+                                            }?.key
+                                            if (target != null && target != lastDragTarget) {
+                                                val current = draggingPackage
+                                                if (current != null) moveHomeApp(current, target)
+                                                lastDragTarget = target
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            draggingPackage = null
+                                            lastDragTarget = null
+                                        },
+                                        onClick = { launchInstalledApp(context, app) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        repeat(desktopPageCount) { pageIndex ->
+                            Text(
+                                if (pageIndex == desktopPage) "●" else "○",
+                                color = if (pageIndex == desktopPage) Blue else Grey,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clickable {
+                                    desktopPage = pageIndex
+                                    preferences.edit().putInt("desktop_page", desktopPage).apply()
+                                }.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                     }
 
@@ -641,6 +845,75 @@ private fun HomeScreen() {
                 onOpenSettings = {
                     showQuickSettings = false
                     context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                },
+                onOpenDisplaySettings = {
+                    showQuickSettings = false
+                    context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+                },
+                onOpenSoundSettings = {
+                    showQuickSettings = false
+                    context.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AndroidWidgetCard(
+    widgetHost: AppWidgetHost,
+    widgetId: Int,
+    onRemove: () -> Unit
+) {
+    val context = LocalContext.current
+    val appWidgetManager = remember { AppWidgetManager.getInstance(context) }
+    val providerInfo = remember(widgetId) {
+        appWidgetManager.getAppWidgetInfo(widgetId)
+    }
+
+    Column(
+        Modifier.fillMaxWidth()
+            .background(Panel, RoundedCornerShape(18.dp))
+            .padding(8.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                providerInfo?.loadLabel(context.packageManager)?.toString() ?: "Android-виджет",
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "УБРАТЬ",
+                color = Blue,
+                fontSize = 9.sp,
+                modifier = Modifier.clickable(onClick = onRemove).padding(5.dp)
+            )
+        }
+
+        if (providerInfo == null) {
+            Text(
+                "Виджет больше недоступен. Удали его и добавь другой.",
+                color = Grey,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(8.dp)
+            )
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp, max = 220.dp),
+                factory = { viewContext ->
+                    widgetHost.createView(viewContext, widgetId, providerInfo).apply {
+                        setAppWidget(widgetId, providerInfo)
+                    }
+                },
+                update = { view ->
+                    if (view.appWidgetId != widgetId) {
+                        view.setAppWidget(widgetId, providerInfo)
+                    }
                 }
             )
         }
@@ -904,6 +1177,9 @@ private fun VeloraSettingsScreen(
     onSetAsLauncher: () -> Unit,
     onOpenSystemSettings: () -> Unit,
     onPreviewLock: () -> Unit,
+    widgetCount: Int,
+    onAddWidget: () -> Unit,
+    onRemoveAllWidgets: () -> Unit,
     onBack: () -> Unit
 ) {
     Column(
@@ -970,6 +1246,23 @@ private fun VeloraSettingsScreen(
             checked = showNotesWidget,
             onCheckedChange = onShowNotesChange
         )
+
+        Spacer(Modifier.height(17.dp))
+        Text("ANDROID-ВИДЖЕТЫ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+        Spacer(Modifier.height(8.dp))
+        SettingAction(
+            title = "Добавить виджет",
+            subtitle = "Открыть системный выбор виджетов Android",
+            action = onAddWidget
+        )
+        if (widgetCount > 0) {
+            Spacer(Modifier.height(7.dp))
+            SettingAction(
+                title = "Удалить все виджеты (" + widgetCount + ")",
+                subtitle = "Убрать добавленные виджеты с рабочего стола",
+                action = onRemoveAllWidgets
+            )
+        }
 
         Spacer(Modifier.height(17.dp))
         Text("ТЕМА ОФОРМЛЕНИЯ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
@@ -1274,7 +1567,9 @@ private fun QuickSettingsPanel(
     brightness: Float,
     onBrightnessChange: (Float) -> Unit,
     onClose: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenDisplaySettings: () -> Unit,
+    onOpenSoundSettings: () -> Unit
 ) {
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.58f))) {
         Column(
@@ -1318,12 +1613,39 @@ private fun QuickSettingsPanel(
                     inactiveTrackColor = Color(0xFF39445C)
                 )
             )
+            Spacer(Modifier.height(18.dp))
+            Text("БЫСТРЫЙ ДОСТУП", color = Grey, fontSize = 10.sp, letterSpacing = 1.5.sp)
             Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier.weight(1f)
+                        .background(Color(0xFF222D45), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenDisplaySettings)
+                        .padding(12.dp)
+                ) {
+                    Text("☼", color = Blue, fontSize = 20.sp)
+                    Spacer(Modifier.height(5.dp))
+                    Text("Экран", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Яркость и дисплей", color = Grey, fontSize = 8.sp)
+                }
+                Column(
+                    Modifier.weight(1f)
+                        .background(Color(0xFF222D45), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenSoundSettings)
+                        .padding(12.dp)
+                ) {
+                    Text("♫", color = Blue, fontSize = 20.sp)
+                    Spacer(Modifier.height(5.dp))
+                    Text("Звук", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Громкость и режимы", color = Grey, fontSize = 8.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             Text(
-                "Переключатели пока демонстрационные. Для реального управления системными режимами открой настройки Android.",
+                "Плитки Wi-Fi, Bluetooth и режимов здесь пока демонстрационные. Реальные параметры изменяются в системных настройках Android.",
                 color = Grey,
-                fontSize = 10.sp,
-                lineHeight = 15.sp
+                fontSize = 9.sp,
+                lineHeight = 13.sp
             )
             Spacer(Modifier.height(15.dp))
             Text(
