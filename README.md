@@ -2,26 +2,26 @@
 
 VELORA OS is a Kotlin + Jetpack Compose Android launcher prototype. It replaces the Android Home screen after the user selects it as the default launcher; it does not replace Android itself.
 
-## Current release: 0.7.0
+## Current release: 0.8.0
 
 - First-run flow for selecting VELORA as the default Android Home app.
-- Redesigned home screen with a large clock card, cleaner spacing, custom VELORA mark and compact dock.
-- Installed-app catalog with real app icons, search and launching.
+- Redesigned home screen with a large clock card, custom VELORA mark and compact dock.
+- Installed-app catalog with search, real app icons, launching and shortcut to Android's app-info page.
 - Desktop favorites with drag-to-reorder editing.
 - Multiple desktop pages with swipe navigation and persistent page selection.
-- Native Android AppWidgetHost integration: the user can open the system widget picker, add provider widgets, complete provider configuration, display widgets on the home screen and remove them.
-- Persistent quick note widget.
-- Appearance presets and configurable 3–5 column desktop grid.
-- Expanded quick-settings panel with links to Android display and sound settings.
-- VELORA in-launcher lock-screen experience.
+- Native Android AppWidgetHost integration for user-selected app widgets.
+- Persistent quick note widget, appearance presets and configurable desktop grid.
+- Expanded quick-settings panel with Android display and sound settings shortcuts.
+- VELORA in-launcher lock-screen preview.
+- Notification center powered by Android NotificationListenerService, showing currently active notifications after the user explicitly enables notification access in Android Settings. Notifications remain in app memory and are not stored as a history.
 
-## Android widgets
+## Notification access and privacy
 
-VELORA uses Android's AppWidgetHost and AppWidgetManager APIs. Adding a widget opens the system picker; the user chooses a provider and grants the system's requested binding/configuration steps. Widget IDs are saved locally and the host starts/stops listening with the activity lifecycle.
+Android requires the user to manually enable notification access for a notification-listener service. VELORA does not enable that access silently. The notification center displays currently active notifications, can open their content intents, and can dismiss notifications. It does not send notification content to a server or persist a notification history. The user can revoke access at any time from Android Settings.
 
 ## Important system boundaries
 
-The VELORA lock screen is an in-app launcher screen. A regular third-party launcher cannot replace Android's secure system keyguard or handle the device PIN, password, fingerprint or face unlock. Android remains responsible for device security and real system controls. The quick-setting tiles labelled as previews do not directly toggle protected system radios; display and sound shortcuts open Android settings.
+The VELORA lock screen is an in-app launcher screen. A regular third-party launcher cannot replace Android's secure system keyguard or handle device PIN/password/biometrics. Android remains responsible for device security and protected system controls. Wi-Fi, Bluetooth and mode tiles are UI previews; display and sound shortcuts open Android settings.
 
 ## Build
 
@@ -31,7 +31,7 @@ Requirements: JDK 17, Android SDK 35 and Gradle 8.9.
 gradle :app:assembleDebug
 ```
 
-GitHub Actions builds a debug APK on pushes and pull requests to `main`, then uploads it as the `velora-os-v0.7.0-debug` artifact.
+GitHub Actions builds a debug APK on pushes and pull requests to `main`, then uploads `velora-os-v0.8.0-debug`.
 
 ## Android application ID
 
