@@ -18,6 +18,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -50,41 +51,41 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val PaletteInk = mutableStateOf(Color(0xFF090D18))
-private val PalettePanel = mutableStateOf(Color(0xFF192238))
-private val PaletteAccent = mutableStateOf(Color(0xFF91A0FF))
-private val PaletteBackdrop = mutableStateOf(Color(0xFF17213A))
+private val PaletteInk = mutableStateOf(Color(0xFF080B12))
+private val PalettePanel = mutableStateOf(Color(0xFF151C29))
+private val PaletteAccent = mutableStateOf(Color(0xFF83E6EF))
+private val PaletteBackdrop = mutableStateOf(Color(0xFF101827))
 private val Ink: Color get() = PaletteInk.value
 private val Panel: Color get() = PalettePanel.value
 private val Blue: Color get() = PaletteAccent.value
 private val Backdrop: Color get() = PaletteBackdrop.value
-private val Grey = Color(0xFFAAB3C7)
+private val Grey = Color(0xFF9EABBD)
 
 private fun applyVisualTheme(theme: String) {
     when (theme) {
         "aurora" -> {
-            PaletteInk.value = Color(0xFF071419)
-            PalettePanel.value = Color(0xFF12303B)
+            PaletteInk.value = Color(0xFF071A1D)
+            PalettePanel.value = Color(0xFF132E35)
             PaletteAccent.value = Color(0xFF70E1D0)
-            PaletteBackdrop.value = Color(0xFF10414A)
+            PaletteBackdrop.value = Color(0xFF10363D)
         }
         "violet" -> {
-            PaletteInk.value = Color(0xFF100B1A)
+            PaletteInk.value = Color(0xFF100C1A)
             PalettePanel.value = Color(0xFF28203D)
             PaletteAccent.value = Color(0xFFC4A2FF)
             PaletteBackdrop.value = Color(0xFF30204D)
         }
         "graphite" -> {
-            PaletteInk.value = Color(0xFF101215)
-            PalettePanel.value = Color(0xFF272B33)
+            PaletteInk.value = Color(0xFF101317)
+            PalettePanel.value = Color(0xFF252B34)
             PaletteAccent.value = Color(0xFFE0C078)
-            PaletteBackdrop.value = Color(0xFF292E37)
+            PaletteBackdrop.value = Color(0xFF202832)
         }
         else -> {
-            PaletteInk.value = Color(0xFF090D18)
-            PalettePanel.value = Color(0xFF192238)
-            PaletteAccent.value = Color(0xFF91A0FF)
-            PaletteBackdrop.value = Color(0xFF17213A)
+            PaletteInk.value = Color(0xFF080B12)
+            PalettePanel.value = Color(0xFF151C29)
+            PaletteAccent.value = Color(0xFF83E6EF)
+            PaletteBackdrop.value = Color(0xFF101827)
         }
     }
 }
@@ -308,11 +309,10 @@ private fun HomeScreen() {
     val visibleDrawerApps = installedApps.filter { it.title.contains(query, true) }
 
     BackHandler(
-        enabled = isLocked || showQuickSettings || currentPage != "home" || editHomeApps
+        enabled = showQuickSettings || currentPage != "home" || editHomeApps
     ) {
         when {
             showQuickSettings -> showQuickSettings = false
-            isLocked -> isLocked = false
             editHomeApps -> editHomeApps = false
             currentPage != "home" -> {
                 currentPage = "home"
@@ -390,6 +390,7 @@ private fun HomeScreen() {
                     onOpenSystemSettings = {
                         context.startActivity(Intent(Settings.ACTION_SETTINGS))
                     },
+                    onPreviewLock = { isLocked = true },
                     onBack = { currentPage = "home" }
                 )
             }
@@ -399,15 +400,28 @@ private fun HomeScreen() {
                     Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(22.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("VELORA", fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                            Text("OS / 0.5", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(42.dp)
+                                    .background(
+                                        Brush.linearGradient(listOf(Blue, Color(0xFF8A72FF))),
+                                        RoundedCornerShape(15.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("V", color = Ink, fontSize = 25.sp, fontWeight = FontWeight.Black)
+                            }
+                            Spacer(Modifier.width(11.dp))
+                            Column {
+                                Text("VELORA", fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 1.6.sp)
+                                Text("PERSONAL SPACE", color = Grey, fontSize = 8.sp, letterSpacing = 1.8.sp)
+                            }
                         }
                         Spacer(Modifier.weight(1f))
                         Text(
-                            if (editHomeApps) "ГОТОВО" else "✎",
+                            if (editHomeApps) "✓" else "✎",
                             color = Blue,
-                            fontSize = if (editHomeApps) 11.sp else 21.sp,
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .background(Panel, RoundedCornerShape(14.dp))
@@ -417,21 +431,21 @@ private fun HomeScreen() {
                                 }
                                 .padding(10.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             "☷",
                             color = Blue,
-                            fontSize = 21.sp,
+                            fontSize = 20.sp,
                             modifier = Modifier
                                 .background(Panel, RoundedCornerShape(14.dp))
                                 .clickable { showQuickSettings = true }
                                 .padding(10.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             "▣",
                             color = Blue,
-                            fontSize = 21.sp,
+                            fontSize = 20.sp,
                             modifier = Modifier
                                 .background(Panel, RoundedCornerShape(14.dp))
                                 .clickable { isLocked = true }
@@ -439,11 +453,28 @@ private fun HomeScreen() {
                         )
                     }
 
-                    Spacer(Modifier.height(24.dp))
-                    Text("ДОБРО ПОЖАЛОВАТЬ", color = Grey, fontSize = 11.sp, letterSpacing = 2.sp)
-                    Text(time, fontSize = 62.sp, fontWeight = FontWeight.Light, letterSpacing = (-3).sp)
-                    Text(day, color = Blue, fontSize = 13.sp)
+                    Spacer(Modifier.height(18.dp))
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF1B354B), Color(0xFF20213A), Color(0xFF172337))
+                                ),
+                                RoundedCornerShape(26.dp)
+                            )
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("ВАШЕ ПРОСТРАНСТВО", color = Color(0xFFC7D5E4), fontSize = 9.sp, letterSpacing = 1.7.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text("● ACTIVE", color = Blue, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(9.dp))
+                        Text(time, color = Color.White, fontSize = 65.sp, fontWeight = FontWeight.Light, letterSpacing = (-3).sp)
+                        Text(day, color = Color(0xFFC7D5E4), fontSize = 13.sp)
+                    }
 
+                    Spacer(Modifier.height(15.dp))
                     if (showNotesWidget) {
                         Spacer(Modifier.height(17.dp))
                         Column(
@@ -656,14 +687,19 @@ private fun DesktopAppTile(
             }
             .alpha(if (isDragging) 0.55f else 1f)
             .background(
-                if (editMode) Color(0xFF243451) else Panel,
-                RoundedCornerShape(16.dp)
+                if (editMode) Color(0xFF203044) else Color.Transparent,
+                RoundedCornerShape(18.dp)
             )
             .clickable(enabled = !editMode, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        AppIcon(app, Modifier.size(42.dp))
+        AppIcon(
+            app,
+            Modifier.size(48.dp)
+                .background(Color(0xFF1B2635), RoundedCornerShape(16.dp))
+                .padding(7.dp)
+        )
         if (showLabel) {
             Spacer(Modifier.height(6.dp))
             Text(
@@ -866,6 +902,7 @@ private fun VeloraSettingsScreen(
     onRefreshApps: () -> Unit,
     onSetAsLauncher: () -> Unit,
     onOpenSystemSettings: () -> Unit,
+    onPreviewLock: () -> Unit,
     onBack: () -> Unit
 ) {
     Column(
@@ -987,6 +1024,22 @@ private fun VeloraSettingsScreen(
         )
 
         Spacer(Modifier.height(17.dp))
+        Text("БЛОКИРОВКА", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+        Spacer(Modifier.height(8.dp))
+        SettingAction(
+            title = "Экран блокировки VELORA",
+            subtitle = "Открыть экран блокировки внутри лаунчера",
+            action = onPreviewLock
+        )
+        Spacer(Modifier.height(7.dp))
+        Text(
+            "За системную блокировку устройства, PIN-код и биометрию отвечает Android.",
+            color = Grey,
+            fontSize = 9.sp,
+            lineHeight = 13.sp
+        )
+
+        Spacer(Modifier.height(17.dp))
         Text("О ПРОЕКТЕ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
         Spacer(Modifier.height(8.dp))
         Column(
@@ -996,7 +1049,7 @@ private fun VeloraSettingsScreen(
         ) {
             Text("VELORA", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
-            Text("Версия 0.5.0 • Android launcher prototype", color = Grey, fontSize = 10.sp)
+            Text("Версия 0.6.0 • Android launcher prototype", color = Grey, fontSize = 10.sp)
             Spacer(Modifier.height(7.dp))
             Text(
                 "Оболочка главного экрана Android. Не заменяет ядро или саму операционную систему.",
@@ -1085,41 +1138,125 @@ private fun SettingAction(
 
 @Composable
 private fun LockScreen(time: String, day: String, onUnlock: () -> Unit) {
-    Column(
+    var dragDistance by remember { mutableFloatStateOf(0f) }
+
+    Box(
         Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF293B68), Color(0xFF111A30), Ink)))
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF1B304B), Color(0xFF101827), Color(0xFF080B12))
+                )
+            )
     ) {
-        Text("VELORA", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
-        Spacer(Modifier.height(34.dp))
-        Text(time, color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.ExtraLight, letterSpacing = (-4).sp)
-        Text(day, color = Grey, fontSize = 15.sp)
-        Spacer(Modifier.height(82.dp))
-        Text("ЭКРАН БЛОКИРОВКИ", color = Grey, fontSize = 11.sp, letterSpacing = 2.sp)
-        Spacer(Modifier.height(18.dp))
-        Text(
-            "Разблокировать  →",
-            modifier = Modifier.fillMaxWidth()
-                .background(Blue, RoundedCornerShape(18.dp))
-                .clickable(onClick = onUnlock)
-                .padding(vertical = 17.dp),
-            color = Ink,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
+        Box(
+            Modifier.align(Alignment.TopEnd)
+                .padding(top = 54.dp, end = 2.dp)
+                .size(220.dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(Blue.copy(alpha = 0.22f), Color.Transparent)
+                    ),
+                    RoundedCornerShape(120.dp)
+                )
         )
-        Spacer(Modifier.height(20.dp))
-        Text(
-            "Демонстрационный экран внутри приложения. Он не заменяет системную блокировку Android.",
-            color = Grey,
-            fontSize = 10.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = 15.sp
-        )
+
+        Column(
+            Modifier.fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 25.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(36.dp)
+                            .background(
+                                Brush.linearGradient(listOf(Blue, Color(0xFF8A72FF))),
+                                RoundedCornerShape(12.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("V", color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Black)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text("VELORA", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text("LOCK SCREEN", color = Grey, fontSize = 9.sp, letterSpacing = 1.2.sp)
+                }
+
+                Spacer(Modifier.height(86.dp))
+                Text(
+                    day.uppercase(Locale("ru")),
+                    color = Color(0xFFCFD9E8),
+                    fontSize = 11.sp,
+                    letterSpacing = 1.8.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    time,
+                    color = Color.White,
+                    fontSize = 86.sp,
+                    fontWeight = FontWeight.ExtraLight,
+                    letterSpacing = (-5).sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(50.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("●", color = Blue, fontSize = 8.sp)
+                    Spacer(Modifier.width(7.dp))
+                    Text("VELORA • HOME", color = Color(0xFFD8E1ED), fontSize = 9.sp, letterSpacing = 1.3.sp)
+                }
+            }
+
+            Column(
+                Modifier.fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                if (dragAmount < 0f) {
+                                    dragDistance += -dragAmount
+                                    if (dragDistance > 72f) {
+                                        dragDistance = 0f
+                                        onUnlock()
+                                    }
+                                }
+                            },
+                            onDragEnd = { dragDistance = 0f },
+                            onDragCancel = { dragDistance = 0f }
+                        )
+                    }
+                    .clickable(onClick = onUnlock)
+                    .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("⌃", color = Blue, fontSize = 28.sp, fontWeight = FontWeight.Light)
+                Spacer(Modifier.height(4.dp))
+                Text("Проведи вверх, чтобы открыть", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(5.dp))
+                Text("или коснись этого блока", color = Grey, fontSize = 10.sp)
+            }
+
+            Text(
+                "Это экран блокировки оболочки. Системную защиту телефона по-прежнему обеспечивает Android.",
+                color = Grey,
+                fontSize = 9.sp,
+                textAlign = TextAlign.Center,
+                lineHeight = 14.sp
+            )
+        }
     }
 }
 
