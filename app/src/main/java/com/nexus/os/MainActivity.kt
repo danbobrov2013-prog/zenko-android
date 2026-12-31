@@ -67,14 +67,6 @@ private fun isNexusDefaultHome(context: Context): Boolean {
     }
 }
 
-private fun openHomeSettings(context: Context) {
-    try {
-        context.startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
-    } catch (_: Exception) {
-        context.startActivity(Intent(Settings.ACTION_SETTINGS))
-    }
-}
-
 @Composable
 private fun HomeScreen() {
     val context = LocalContext.current
@@ -112,16 +104,24 @@ private fun HomeScreen() {
         }
     }
 
+    val chooseHomeInAndroidSettings: () -> Unit = {
+        try {
+            roleRequest.launch(Intent(Settings.ACTION_HOME_SETTINGS))
+        } catch (_: Exception) {
+            roleRequest.launch(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
     val requestNexusAsHome: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val manager = context.getSystemService(RoleManager::class.java)
             if (manager != null && manager.isRoleAvailable(RoleManager.ROLE_HOME)) {
                 roleRequest.launch(manager.createRequestRoleIntent(RoleManager.ROLE_HOME))
             } else {
-                openHomeSettings(context)
+                chooseHomeInAndroidSettings()
             }
         } else {
-            openHomeSettings(context)
+            chooseHomeInAndroidSettings()
         }
     }
 
@@ -182,7 +182,9 @@ private fun HomeScreen() {
                         showAppLabels = it
                         preferences.edit().putBoolean("show_app_labels", it).apply()
                     },
-                    onSetAsLauncher = requestNexusAsHome,
+                    onSetAsLauncher = {
+                        if (isHomeLauncher) chooseHomeInAndroidSettings() else requestNexusAsHome()
+                    },
                     onOpenSystemSettings = {
                         context.startActivity(Intent(Settings.ACTION_SETTINGS))
                     },
