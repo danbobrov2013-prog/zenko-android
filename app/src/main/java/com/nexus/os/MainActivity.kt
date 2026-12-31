@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -48,10 +50,44 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val Ink = Color(0xFF090D18)
-private val Panel = Color(0xFF192238)
-private val Blue = Color(0xFF91A0FF)
+private val PaletteInk = mutableStateOf(Color(0xFF090D18))
+private val PalettePanel = mutableStateOf(Color(0xFF192238))
+private val PaletteAccent = mutableStateOf(Color(0xFF91A0FF))
+private val PaletteBackdrop = mutableStateOf(Color(0xFF17213A))
+private val Ink: Color get() = PaletteInk.value
+private val Panel: Color get() = PalettePanel.value
+private val Blue: Color get() = PaletteAccent.value
+private val Backdrop: Color get() = PaletteBackdrop.value
 private val Grey = Color(0xFFAAB3C7)
+
+private fun applyVisualTheme(theme: String) {
+    when (theme) {
+        "aurora" -> {
+            PaletteInk.value = Color(0xFF071419)
+            PalettePanel.value = Color(0xFF12303B)
+            PaletteAccent.value = Color(0xFF70E1D0)
+            PaletteBackdrop.value = Color(0xFF10414A)
+        }
+        "violet" -> {
+            PaletteInk.value = Color(0xFF100B1A)
+            PalettePanel.value = Color(0xFF28203D)
+            PaletteAccent.value = Color(0xFFC4A2FF)
+            PaletteBackdrop.value = Color(0xFF30204D)
+        }
+        "graphite" -> {
+            PaletteInk.value = Color(0xFF101215)
+            PalettePanel.value = Color(0xFF272B33)
+            PaletteAccent.value = Color(0xFFE0C078)
+            PaletteBackdrop.value = Color(0xFF292E37)
+        }
+        else -> {
+            PaletteInk.value = Color(0xFF090D18)
+            PalettePanel.value = Color(0xFF192238)
+            PaletteAccent.value = Color(0xFF91A0FF)
+            PaletteBackdrop.value = Color(0xFF17213A)
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,7 +109,7 @@ private data class InstalledApp(
     val icon: Drawable
 )
 
-private fun isNexusDefaultHome(context: Context): Boolean {
+private fun isVeloraDefaultHome(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val manager = context.getSystemService(RoleManager::class.java)
         manager != null && manager.isRoleHeld(RoleManager.ROLE_HOME)
@@ -142,7 +178,7 @@ private fun HomeScreen() {
     var isLocked by remember { mutableStateOf(false) }
     var showQuickSettings by remember { mutableStateOf(false) }
     var currentPage by remember { mutableStateOf("home") }
-    var isHomeLauncher by remember { mutableStateOf(isNexusDefaultHome(context)) }
+    var isHomeLauncher by remember { mutableStateOf(isVeloraDefaultHome(context)) }
     var setupSkipped by remember {
         mutableStateOf(preferences.getBoolean("launcher_setup_skipped", false))
     }
@@ -151,6 +187,12 @@ private fun HomeScreen() {
     }
     var showNotesWidget by remember {
         mutableStateOf(preferences.getBoolean("show_notes_widget", true))
+    }
+    var appearanceTheme by remember {
+        mutableStateOf(preferences.getString("appearance_theme", "midnight") ?: "midnight")
+    }
+    var homeGridColumns by remember {
+        mutableIntStateOf(preferences.getInt("home_grid_columns", 4).coerceIn(3, 5))
     }
     var quickNote by remember {
         mutableStateOf(preferences.getString("quick_note", "") ?: "")
@@ -217,7 +259,7 @@ private fun HomeScreen() {
     val roleRequest = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
-        isHomeLauncher = isNexusDefaultHome(context)
+        isHomeLauncher = isVeloraDefaultHome(context)
         if (isHomeLauncher) {
             setupSkipped = false
             preferences.edit().putBoolean("launcher_setup_skipped", false).apply()
@@ -232,7 +274,7 @@ private fun HomeScreen() {
         }
     }
 
-    val requestNexusAsHome: () -> Unit = {
+    val requestVeloraAsHome: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val manager = context.getSystemService(RoleManager::class.java)
             if (manager != null && manager.isRoleAvailable(RoleManager.ROLE_HOME)) {
@@ -243,6 +285,10 @@ private fun HomeScreen() {
         } else {
             chooseHomeInAndroidSettings()
         }
+    }
+
+    LaunchedEffect(appearanceTheme) {
+        applyVisualTheme(appearanceTheme)
     }
 
     LaunchedEffect(Unit) {
@@ -277,12 +323,12 @@ private fun HomeScreen() {
 
     Box(
         Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF17213A), Ink, Ink)))
+            .background(Brush.verticalGradient(listOf(Backdrop, Ink, Ink)))
     ) {
         when {
             !isHomeLauncher && !setupSkipped -> {
                 LauncherSetupScreen(
-                    onChooseLauncher = requestNexusAsHome,
+                    onChooseLauncher = requestVeloraAsHome,
                     onContinue = {
                         setupSkipped = true
                         preferences.edit().putBoolean("launcher_setup_skipped", true).apply()
@@ -314,7 +360,7 @@ private fun HomeScreen() {
             }
 
             currentPage == "settings" -> {
-                NexusSettingsScreen(
+                VeloraSettingsScreen(
                     isHomeLauncher = isHomeLauncher,
                     showAppLabels = showAppLabels,
                     onShowLabelsChange = {
@@ -326,10 +372,20 @@ private fun HomeScreen() {
                         showNotesWidget = it
                         preferences.edit().putBoolean("show_notes_widget", it).apply()
                     },
+                    appearanceTheme = appearanceTheme,
+                    onAppearanceThemeChange = {
+                        appearanceTheme = it
+                        preferences.edit().putString("appearance_theme", it).apply()
+                    },
+                    homeGridColumns = homeGridColumns,
+                    onHomeGridColumnsChange = {
+                        homeGridColumns = it.coerceIn(3, 5)
+                        preferences.edit().putInt("home_grid_columns", homeGridColumns).apply()
+                    },
                     appCount = installedApps.size,
                     onRefreshApps = ::refreshApps,
                     onSetAsLauncher = {
-                        if (isHomeLauncher) chooseHomeInAndroidSettings() else requestNexusAsHome()
+                        if (isHomeLauncher) chooseHomeInAndroidSettings() else requestVeloraAsHome()
                     },
                     onOpenSystemSettings = {
                         context.startActivity(Intent(Settings.ACTION_SETTINGS))
@@ -344,8 +400,8 @@ private fun HomeScreen() {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column {
-                            Text("NEXUS", fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                            Text("OS / 0.4", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("VELORA", fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                            Text("OS / 0.5", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.weight(1f))
                         Text(
@@ -475,7 +531,7 @@ private fun HomeScreen() {
                         }
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(4),
+                            columns = GridCells.Fixed(homeGridColumns),
                             modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -747,11 +803,11 @@ private fun LauncherSetupScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("NEXUS", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
+        Text("VELORA", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
         Text("OS", color = Blue, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 8.sp)
         Spacer(Modifier.height(45.dp))
         Text(
-            "Сделать NEXUS главным экраном?",
+            "Сделать VELORA главным экраном?",
             color = Color.White,
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
@@ -759,7 +815,7 @@ private fun LauncherSetupScreen(
         )
         Spacer(Modifier.height(13.dp))
         Text(
-            "Выбери NEXUS OS вместо стандартной оболочки Android. После подтверждения кнопка «Домой» будет открывать наш главный экран.",
+            "Выбери VELORA OS вместо стандартной оболочки Android. После подтверждения кнопка «Домой» будет открывать наш главный экран.",
             color = Grey,
             fontSize = 14.sp,
             lineHeight = 21.sp,
@@ -767,7 +823,7 @@ private fun LauncherSetupScreen(
         )
         Spacer(Modifier.height(32.dp))
         Text(
-            "ВЫБРАТЬ NEXUS OS",
+            "ВЫБРАТЬ VELORA OS",
             modifier = Modifier.fillMaxWidth()
                 .background(Blue, RoundedCornerShape(17.dp))
                 .clickable(onClick = onChooseLauncher)
@@ -786,7 +842,7 @@ private fun LauncherSetupScreen(
         )
         Spacer(Modifier.height(18.dp))
         Text(
-            "Android сам покажет системное подтверждение. NEXUS OS не меняет оболочку без твоего согласия.",
+            "Android сам покажет системное подтверждение. VELORA OS не меняет оболочку без твоего согласия.",
             color = Grey,
             fontSize = 10.sp,
             lineHeight = 15.sp,
@@ -796,12 +852,16 @@ private fun LauncherSetupScreen(
 }
 
 @Composable
-private fun NexusSettingsScreen(
+private fun VeloraSettingsScreen(
     isHomeLauncher: Boolean,
     showAppLabels: Boolean,
     onShowLabelsChange: (Boolean) -> Unit,
     showNotesWidget: Boolean,
     onShowNotesChange: (Boolean) -> Unit,
+    appearanceTheme: String,
+    onAppearanceThemeChange: (String) -> Unit,
+    homeGridColumns: Int,
+    onHomeGridColumnsChange: (Int) -> Unit,
     appCount: Int,
     onRefreshApps: () -> Unit,
     onSetAsLauncher: () -> Unit,
@@ -812,6 +872,7 @@ private fun NexusSettingsScreen(
         Modifier.fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(22.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -823,7 +884,7 @@ private fun NexusSettingsScreen(
             )
             Column {
                 Text("НАСТРОЙКИ", color = Grey, fontSize = 10.sp, letterSpacing = 2.sp)
-                Text("NEXUS", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Text("VELORA", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -873,6 +934,41 @@ private fun NexusSettingsScreen(
         )
 
         Spacer(Modifier.height(17.dp))
+        Text("ТЕМА ОФОРМЛЕНИЯ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            ThemeOption("midnight", "Midnight", appearanceTheme, onAppearanceThemeChange, Modifier.weight(1f))
+            ThemeOption("aurora", "Aurora", appearanceTheme, onAppearanceThemeChange, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            ThemeOption("violet", "Violet", appearanceTheme, onAppearanceThemeChange, Modifier.weight(1f))
+            ThemeOption("graphite", "Graphite", appearanceTheme, onAppearanceThemeChange, Modifier.weight(1f))
+        }
+
+        Spacer(Modifier.height(17.dp))
+        Text("КОЛОНКИ РАБОЧЕГО СТОЛА", color = Grey, fontSize = 10.sp, letterSpacing = 1.4.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            (3..5).forEach { count ->
+                Text(
+                    count.toString(),
+                    modifier = Modifier.weight(1f)
+                        .background(
+                            if (homeGridColumns == count) Blue else Panel,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onHomeGridColumnsChange(count) }
+                        .padding(vertical = 13.dp),
+                    color = if (homeGridColumns == count) Ink else Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        Spacer(Modifier.height(17.dp))
         Text("ПРИЛОЖЕНИЯ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
         Spacer(Modifier.height(8.dp))
         SettingAction(
@@ -898,9 +994,9 @@ private fun NexusSettingsScreen(
                 .background(Panel, RoundedCornerShape(18.dp))
                 .padding(15.dp)
         ) {
-            Text("NEXUS", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("VELORA", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
-            Text("Версия 0.4.0 • Android launcher prototype", color = Grey, fontSize = 10.sp)
+            Text("Версия 0.5.0 • Android launcher prototype", color = Grey, fontSize = 10.sp)
             Spacer(Modifier.height(7.dp))
             Text(
                 "Оболочка главного экрана Android. Не заменяет ядро или саму операционную систему.",
@@ -910,6 +1006,31 @@ private fun NexusSettingsScreen(
             )
         }
     }
+}
+
+@Composable
+private fun ThemeOption(
+    themeId: String,
+    title: String,
+    selectedTheme: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val selected = selectedTheme == themeId
+    Text(
+        title,
+        modifier = modifier
+            .background(
+                if (selected) Blue else Panel,
+                RoundedCornerShape(13.dp)
+            )
+            .clickable { onSelect(themeId) }
+            .padding(vertical = 13.dp, horizontal = 6.dp),
+        color = if (selected) Ink else Color.White,
+        fontSize = 11.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        textAlign = TextAlign.Center
+    )
 }
 
 @Composable
@@ -973,7 +1094,7 @@ private fun LockScreen(time: String, day: String, onUnlock: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("NEXUS", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
+        Text("VELORA", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
         Spacer(Modifier.height(34.dp))
         Text(time, color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.ExtraLight, letterSpacing = (-4).sp)
         Text(day, color = Grey, fontSize = 15.sp)
@@ -1029,7 +1150,7 @@ private fun QuickSettingsPanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column {
                     Text("БЫСТРЫЕ НАСТРОЙКИ", color = Grey, fontSize = 10.sp, letterSpacing = 1.8.sp)
-                    Text("NEXUS Control", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("VELORA Control", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.weight(1f))
                 Text("✕", color = Blue, fontSize = 20.sp,
