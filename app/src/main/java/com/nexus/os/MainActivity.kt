@@ -1,6 +1,9 @@
 package com.nexus.os
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.net.Uri
 import android.app.role.RoleManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
@@ -10,6 +13,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
+import android.service.notification.StatusBarNotification
 import android.provider.Settings
 import android.widget.ImageView
 import androidx.activity.ComponentActivity
@@ -180,6 +184,36 @@ private fun launchInstalledApp(context: Context, app: InstalledApp) {
     }
 }
 
+private fun hasVeloraNotificationAccess(context: Context): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        "enabled_notification_listeners"
+    ) ?: return false
+    val component = ComponentName(context, VeloraNotificationListener::class.java).flattenToString()
+    return enabled.split(':').any { it.equals(component, ignoreCase = true) }
+}
+
+private fun openApplicationSettings(context: Context, app: InstalledApp) {
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:" + app.packageName))
+        )
+    } catch (_: Exception) {
+        android.widget.Toast.makeText(context, "Не удалось открыть сведения о приложении", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun openNotificationContent(context: Context, item: VeloraNotification) {
+    try {
+        item.contentIntent?.send()
+    } catch (_: PendingIntent.CanceledException) {
+        android.widget.Toast.makeText(context, "Это уведомление уже нельзя открыть", android.widget.Toast.LENGTH_SHORT).show()
+    } catch (_: Exception) {
+        android.widget.Toast.makeText(context, "Не удалось открыть уведомление", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
 @Composable
 private fun HomeScreen(widgetHost: AppWidgetHost) {
     val context = LocalContext.current
@@ -227,6 +261,7 @@ private fun HomeScreen(widgetHost: AppWidgetHost) {
     var desktopPage by remember {
         mutableIntStateOf(preferences.getInt("desktop_page", 0).coerceAtLeast(0))
     }
+    var notificationAccess by remember { mutableStateOf(hasVeloraNotificationAccess(context)) }
     var editHomeApps by remember { mutableStateOf(false) }
     var draggingPackage by remember { mutableStateOf<String?>(null) }
     var dragCenter by remember { mutableStateOf(Offset.Zero) }
@@ -398,6 +433,7 @@ private fun HomeScreen(widgetHost: AppWidgetHost) {
         refreshApps()
         while (true) {
             now = Date()
+            notificationAccess = hasVeloraNotificationAccess(context)
             delay(1000)
         }
     }
@@ -458,6 +494,24 @@ private fun HomeScreen(widgetHost: AppWidgetHost) {
                 LockScreen(time = time, day = day, onUnlock = { isLocked = false })
             }
 
+            currentPage == "notifications" -> {
+                NotificationCenterScreen(
+                    items = VeloraNotificationRepository.notifications,
+                    accessGranted = notificationAccess,
+                    onRequestAccess = {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        } catch (_: Exception) {
+                            context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        }
+                    },
+                    onOpen = { openNotificationContent(context, it) },
+                    onDismiss = { VeloraNotificationListener.dismiss(it.key) },
+                    onClearAll = { VeloraNotificationListener.clearAll() },
+                    onBack = { currentPage = "home" }
+                )
+            }
+
             currentPage == "apps" -> {
                 AppDrawerScreen(
                     apps = visibleDrawerApps,
@@ -466,6 +520,7 @@ private fun HomeScreen(widgetHost: AppWidgetHost) {
                     favoritePackages = homeOrder.toSet(),
                     onToggleFavorite = ::toggleFavorite,
                     onLaunch = { launchInstalledApp(context, it) },
+                    onManage = { openApplicationSettings(context, it) },
                     onRefresh = {
                         refreshApps()
                         query = ""
@@ -509,6 +564,14 @@ private fun HomeScreen(widgetHost: AppWidgetHost) {
                         context.startActivity(Intent(Settings.ACTION_SETTINGS))
                     },
                     onPreviewLock = { isLocked = true },
+                    notificationAccess = notificationAccess,
+                    onOpenNotificationSettings = {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        } catch (_: Exception) {
+                            context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        }
+                    },
                     widgetCount = widgetIds.size,
                     onAddWidget = addAndroidWidget,
                     onRemoveAllWidgets = ::removeAllWidgets,
@@ -539,6 +602,16 @@ private fun HomeScreen(widgetHost: AppWidgetHost) {
                             }
                         }
                         Spacer(Modifier.weight(1f))
+                        Text(
+                            if (VeloraNotificationRepository.notifications.isEmpty()) "♧" else "♧ " + VeloraNotificationRepository.notifications.size,
+                            color = Blue,
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .background(Panel, RoundedCornerShape(14.dp))
+                                .clickable { currentPage = "notifications" }
+                                .padding(horizontal = 9.dp, vertical = 10.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             if (editHomeApps) "✓" else "✎",
                             color = Blue,
@@ -992,6 +1065,145 @@ private fun DesktopAppTile(
 }
 
 @Composable
+private fun NotificationCenterScreen(
+    items: List<VeloraNotification>,
+    accessGranted: Boolean,
+    onRequestAccess: () -> Unit,
+    onOpen: (VeloraNotification) -> Unit,
+    onDismiss: (VeloraNotification) -> Unit,
+    onClearAll: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "‹",
+                color = Blue,
+                fontSize = 32.sp,
+                modifier = Modifier.clickable(onClick = onBack).padding(end = 10.dp)
+            )
+            Column(Modifier.weight(1f)) {
+                Text("VELORA CONTROL", color = Grey, fontSize = 10.sp, letterSpacing = 1.8.sp)
+                Text("Уведомления", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            }
+            if (accessGranted && items.isNotEmpty()) {
+                Text(
+                    "ОЧИСТИТЬ",
+                    color = Blue,
+                    fontSize = 9.sp,
+                    modifier = Modifier.clickable(onClick = onClearAll).padding(7.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        if (!accessGranted) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(Panel, RoundedCornerShape(22.dp))
+                    .padding(18.dp)
+            ) {
+                Text("Доступ ещё не включён", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Android не разрешает сторонним лаунчерам читать уведомления без отдельного согласия. Включи VELORA в системном разделе доступа к уведомлениям.",
+                    color = Grey,
+                    fontSize = 11.sp,
+                    lineHeight = 17.sp
+                )
+                Spacer(Modifier.height(15.dp))
+                Text(
+                    "ОТКРЫТЬ НАСТРОЙКИ ДОСТУПА",
+                    modifier = Modifier.fillMaxWidth()
+                        .background(Color(0xFF354A7C), RoundedCornerShape(13.dp))
+                        .clickable(onClick = onRequestAccess)
+                        .padding(14.dp),
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else if (items.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("♧", color = Blue, fontSize = 42.sp)
+                Spacer(Modifier.height(12.dp))
+                Text("Пока нет уведомлений", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Новые уведомления появятся здесь, когда приложения их отправят.",
+                    color = Grey,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            Text(
+                items.size.toString() + " активных уведомлений",
+                color = Grey,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items.forEach { item ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(Panel, RoundedCornerShape(18.dp))
+                            .clickable { onOpen(item) }
+                            .padding(13.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    item.appName,
+                                    color = Blue,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(item.postTime)),
+                                    color = Grey,
+                                    fontSize = 9.sp
+                                )
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Text(item.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                            if (item.text.isNotBlank()) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(item.text, color = Grey, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 4)
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Text(item.packageName, color = Grey.copy(alpha = 0.72f), fontSize = 8.sp, maxLines = 1)
+                        }
+                        Text(
+                            "×",
+                            color = Grey,
+                            fontSize = 19.sp,
+                            modifier = Modifier.clickable { onDismiss(item) }.padding(start = 10.dp, top = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AppDrawerScreen(
     apps: List<InstalledApp>,
     searchQuery: String,
@@ -999,6 +1211,7 @@ private fun AppDrawerScreen(
     favoritePackages: Set<String>,
     onToggleFavorite: (String) -> Unit,
     onLaunch: (InstalledApp) -> Unit,
+    onManage: (InstalledApp) -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -1087,12 +1300,23 @@ private fun AppDrawerScreen(
                             minLines = 2
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            if (favoritePackages.contains(app.packageName)) "★" else "☆",
-                            color = Blue,
-                            fontSize = 17.sp,
-                            modifier = Modifier.clickable { onToggleFavorite(app.packageName) }
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (favoritePackages.contains(app.packageName)) "★" else "☆",
+                                color = Blue,
+                                fontSize = 17.sp,
+                                modifier = Modifier.clickable { onToggleFavorite(app.packageName) }
+                            )
+                            Text(
+                                "ⓘ",
+                                color = Grey,
+                                fontSize = 15.sp,
+                                modifier = Modifier.clickable { onManage(app) }
+                            )
+                        }
                     }
                 }
             }
@@ -1177,6 +1401,8 @@ private fun VeloraSettingsScreen(
     onSetAsLauncher: () -> Unit,
     onOpenSystemSettings: () -> Unit,
     onPreviewLock: () -> Unit,
+    notificationAccess: Boolean,
+    onOpenNotificationSettings: () -> Unit,
     widgetCount: Int,
     onAddWidget: () -> Unit,
     onRemoveAllWidgets: () -> Unit,
@@ -1245,6 +1471,22 @@ private fun VeloraSettingsScreen(
             subtitle = "Показывать заметку на главном экране",
             checked = showNotesWidget,
             onCheckedChange = onShowNotesChange
+        )
+
+        Spacer(Modifier.height(17.dp))
+        Text("УВЕДОМЛЕНИЯ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+        Spacer(Modifier.height(8.dp))
+        SettingAction(
+            title = if (notificationAccess) "Доступ к уведомлениям включён" else "Разрешить доступ к уведомлениям",
+            subtitle = if (notificationAccess) "Изменить разрешение в настройках Android" else "Откроется системное подтверждение Android",
+            action = onOpenNotificationSettings
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Содержимое уведомлений будет показываться только внутри VELORA на этом устройстве. Доступ можно отключить в настройках Android.",
+            color = Grey,
+            fontSize = 9.sp,
+            lineHeight = 13.sp
         )
 
         Spacer(Modifier.height(17.dp))
