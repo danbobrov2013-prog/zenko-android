@@ -4,16 +4,20 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -22,15 +26,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -54,7 +65,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Shortcut(val title: String, val glyph: String, val intent: () -> Intent)
+private data class InstalledApp(
+    val packageName: String,
+    val activityName: String,
+    val title: String,
+    val icon: Drawable
+)
 
 private fun isNexusDefaultHome(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -67,6 +83,48 @@ private fun isNexusDefaultHome(context: Context): Boolean {
     }
 }
 
+private fun loadInstalledApps(context: Context): List<InstalledApp> {
+    val pm = context.packageManager
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val activities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.queryIntentActivities(
+            launcherIntent,
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+    }
+
+    return activities.mapNotNull { info ->
+        val activityInfo = info.activityInfo ?: return@mapNotNull null
+        if (activityInfo.packageName == context.packageName) return@mapNotNull null
+        InstalledApp(
+            packageName = activityInfo.packageName,
+            activityName = activityInfo.name,
+            title = info.loadLabel(pm)?.toString() ?: activityInfo.packageName,
+            icon = info.loadIcon(pm)
+        )
+    }.distinctBy { it.packageName }
+        .sortedBy { it.title.lowercase(Locale.getDefault()) }
+}
+
+private fun launchInstalledApp(context: Context, app: InstalledApp) {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)
+        ?: Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClassName(app.packageName, app.activityName)
+    try {
+        context.startActivity(launchIntent)
+    } catch (_: Exception) {
+        android.widget.Toast.makeText(
+            context,
+            "Не удалось открыть приложение",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+}
+
 @Composable
 private fun HomeScreen() {
     val context = LocalContext.current
@@ -76,6 +134,10 @@ private fun HomeScreen() {
 
     var query by remember { mutableStateOf("") }
     var now by remember { mutableStateOf(Date()) }
+    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var homeOrder by remember { mutableStateOf(
+        preferences.getString("home_app_order", null)?.split("|")?.filter { it.isNotBlank() } ?: emptyList()
+    ) }
     var isLocked by remember { mutableStateOf(false) }
     var showQuickSettings by remember { mutableStateOf(false) }
     var currentPage by remember { mutableStateOf("home") }
@@ -86,6 +148,17 @@ private fun HomeScreen() {
     var showAppLabels by remember {
         mutableStateOf(preferences.getBoolean("show_app_labels", true))
     }
+    var showNotesWidget by remember {
+        mutableStateOf(preferences.getBoolean("show_notes_widget", true))
+    }
+    var quickNote by remember {
+        mutableStateOf(preferences.getString("quick_note", "") ?: "")
+    }
+    var editHomeApps by remember { mutableStateOf(false) }
+    var draggingPackage by remember { mutableStateOf<String?>(null) }
+    var dragCenter by remember { mutableStateOf(Offset.Zero) }
+    var lastDragTarget by remember { mutableStateOf<String?>(null) }
+    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
 
     // These quick-setting tiles are UI previews. Android owns the real radio and system controls.
     var wifiEnabled by remember { mutableStateOf(true) }
@@ -93,6 +166,52 @@ private fun HomeScreen() {
     var doNotDisturb by remember { mutableStateOf(false) }
     var autoRotate by remember { mutableStateOf(true) }
     var brightness by remember { mutableFloatStateOf(0.72f) }
+
+    fun saveHomeOrder(order: List<String>) {
+        homeOrder = order
+        preferences.edit().putString("home_app_order", order.joinToString("|")).apply()
+    }
+
+    fun moveHomeApp(fromPackage: String, toPackage: String) {
+        val from = homeOrder.indexOf(fromPackage)
+        val to = homeOrder.indexOf(toPackage)
+        if (from < 0 || to < 0 || from == to) return
+        val reordered = homeOrder.toMutableList()
+        val moved = reordered.removeAt(from)
+        reordered.add(to, moved)
+        saveHomeOrder(reordered)
+    }
+
+    fun toggleFavorite(packageName: String) {
+        val updated = if (homeOrder.contains(packageName)) {
+            homeOrder.filterNot { it == packageName }
+        } else {
+            homeOrder + packageName
+        }
+        saveHomeOrder(updated)
+    }
+
+    fun refreshApps() {
+        installedApps = loadInstalledApps(context)
+        val knownPackages = installedApps.map { it.packageName }.toSet()
+        val cleaned = homeOrder.filter { knownPackages.contains(it) }
+        if (cleaned != homeOrder) saveHomeOrder(cleaned)
+
+        if (homeOrder.isEmpty() && !preferences.contains("home_app_order")) {
+            val preferredHints = listOf(
+                "dialer", "contacts", "messaging", "camera", "gallery",
+                "chrome", "browser", "calendar", "clock", "photos"
+            )
+            val preferred = preferredHints.mapNotNull { hint ->
+                installedApps.firstOrNull {
+                    it.packageName.contains(hint, true) || it.title.contains(hint, true)
+                }?.packageName
+            }.distinct()
+            val starter = (preferred + installedApps.map { it.packageName })
+                .distinct().take(8)
+            if (starter.isNotEmpty()) saveHomeOrder(starter)
+        }
+    }
 
     val roleRequest = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -126,6 +245,7 @@ private fun HomeScreen() {
     }
 
     LaunchedEffect(Unit) {
+        refreshApps()
         while (true) {
             now = Date()
             delay(1000)
@@ -135,25 +255,24 @@ private fun HomeScreen() {
     val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
     val day = SimpleDateFormat("EEEE, d MMMM", Locale("ru")).format(now)
         .replaceFirstChar { it.uppercase(Locale("ru")) }
+    val visibleHomeApps = homeOrder.mapNotNull { packageName ->
+        installedApps.firstOrNull { it.packageName == packageName }
+    }
+    val visibleDrawerApps = installedApps.filter { it.title.contains(query, true) }
 
-    BackHandler(enabled = isLocked || showQuickSettings || currentPage != "home") {
+    BackHandler(
+        enabled = isLocked || showQuickSettings || currentPage != "home" || editHomeApps
+    ) {
         when {
             showQuickSettings -> showQuickSettings = false
             isLocked -> isLocked = false
-            currentPage != "home" -> currentPage = "home"
+            editHomeApps -> editHomeApps = false
+            currentPage != "home" -> {
+                currentPage = "home"
+                query = ""
+            }
         }
     }
-
-    val shortcuts = listOf(
-        Shortcut("Телефон", "☎") { Intent(Intent.ACTION_DIAL) },
-        Shortcut("Сообщения", "✉") { Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING) },
-        Shortcut("Камера", "◉") { Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE) },
-        Shortcut("Галерея", "▧") { Intent(Intent.ACTION_GET_CONTENT).setType("image/*") },
-        Shortcut("Браузер", "◎") { Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com")) },
-        Shortcut("Калькулятор", "＋") { Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR) },
-        Shortcut("Настройки", "⚙") { Intent(Settings.ACTION_SETTINGS) },
-        Shortcut("Файлы", "▤") { Intent(Intent.ACTION_GET_CONTENT).setType("*/*") }
-    )
 
     Box(
         Modifier.fillMaxSize()
@@ -174,6 +293,25 @@ private fun HomeScreen() {
                 LockScreen(time = time, day = day, onUnlock = { isLocked = false })
             }
 
+            currentPage == "apps" -> {
+                AppDrawerScreen(
+                    apps = visibleDrawerApps,
+                    searchQuery = query,
+                    onSearchChange = { query = it },
+                    favoritePackages = homeOrder.toSet(),
+                    onToggleFavorite = ::toggleFavorite,
+                    onLaunch = { launchInstalledApp(context, it) },
+                    onRefresh = {
+                        refreshApps()
+                        query = ""
+                    },
+                    onBack = {
+                        currentPage = "home"
+                        query = ""
+                    }
+                )
+            }
+
             currentPage == "settings" -> {
                 NexusSettingsScreen(
                     isHomeLauncher = isHomeLauncher,
@@ -182,6 +320,13 @@ private fun HomeScreen() {
                         showAppLabels = it
                         preferences.edit().putBoolean("show_app_labels", it).apply()
                     },
+                    showNotesWidget = showNotesWidget,
+                    onShowNotesChange = {
+                        showNotesWidget = it
+                        preferences.edit().putBoolean("show_notes_widget", it).apply()
+                    },
+                    appCount = installedApps.size,
+                    onRefreshApps = ::refreshApps,
                     onSetAsLauncher = {
                         if (isHomeLauncher) chooseHomeInAndroidSettings() else requestNexusAsHome()
                     },
@@ -197,10 +342,25 @@ private fun HomeScreen() {
                     Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(22.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("NEXUS", fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                        Spacer(Modifier.width(9.dp))
-                        Text("OS / 0.3", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Column {
+                            Text("NEXUS", fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                            Text("OS / 0.4", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
                         Spacer(Modifier.weight(1f))
+                        Text(
+                            if (editHomeApps) "ГОТОВО" else "✎",
+                            color = Blue,
+                            fontSize = if (editHomeApps) 11.sp else 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(Panel, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    editHomeApps = !editHomeApps
+                                    draggingPackage = null
+                                }
+                                .padding(10.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             "☷",
                             color = Blue,
@@ -222,66 +382,133 @@ private fun HomeScreen() {
                         )
                     }
 
-                    Spacer(Modifier.height(34.dp))
+                    Spacer(Modifier.height(24.dp))
                     Text("ДОБРО ПОЖАЛОВАТЬ", color = Grey, fontSize = 11.sp, letterSpacing = 2.sp)
-                    Text(time, fontSize = 66.sp, fontWeight = FontWeight.Light, letterSpacing = (-3).sp)
-                    Text(day, color = Blue, fontSize = 14.sp)
+                    Text(time, fontSize = 62.sp, fontWeight = FontWeight.Light, letterSpacing = (-3).sp)
+                    Text(day, color = Blue, fontSize = 13.sp)
 
-                    Spacer(Modifier.height(25.dp))
+                    if (showNotesWidget) {
+                        Spacer(Modifier.height(17.dp))
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .background(Panel, RoundedCornerShape(17.dp))
+                                .padding(14.dp)
+                        ) {
+                            Text("БЫСТРАЯ ЗАМЕТКА", color = Blue, fontSize = 9.sp, letterSpacing = 1.6.sp)
+                            Spacer(Modifier.height(7.dp))
+                            BasicTextField(
+                                value = quickNote,
+                                onValueChange = {
+                                    quickNote = it
+                                    preferences.edit().putString("quick_note", it).apply()
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp, max = 68.dp),
+                                textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp),
+                                decorationBox = { field ->
+                                    if (quickNote.isEmpty()) {
+                                        Text("Оставь заметку для себя…", color = Grey, fontSize = 13.sp)
+                                    }
+                                    field()
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
                     Row(
                         Modifier.fillMaxWidth()
-                            .background(Panel, RoundedCornerShape(18.dp))
-                            .padding(15.dp),
+                            .background(Panel, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("⌕", color = Blue, fontSize = 23.sp)
-                        Spacer(Modifier.width(10.dp))
+                        Text("⌕", color = Blue, fontSize = 22.sp)
+                        Spacer(Modifier.width(9.dp))
                         BasicTextField(
                             value = query,
                             onValueChange = { query = it },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
-                            textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 14.sp),
+                            textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp),
                             decorationBox = { field ->
-                                if (query.isEmpty()) Text("Найти приложение", color = Grey, fontSize = 14.sp)
+                                if (query.isEmpty()) Text("Найти приложение", color = Grey, fontSize = 13.sp)
                                 field()
                             }
                         )
                     }
 
-                    Spacer(Modifier.height(22.dp))
-                    Text("ПРИЛОЖЕНИЯ", color = Grey, fontSize = 11.sp, letterSpacing = 1.8.sp)
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(17.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("РАБОЧИЙ СТОЛ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (editHomeApps) "Удерживай и перетаскивай" else "ИЗБРАННОЕ",
+                            color = Blue,
+                            fontSize = 9.sp
+                        )
+                    }
+                    if (editHomeApps) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            "Перетащи значок на место другого. Добавлять и удалять избранное можно в разделе приложений.",
+                            color = Grey,
+                            fontSize = 9.sp,
+                            lineHeight = 13.sp
+                        )
+                    }
+                    Spacer(Modifier.height(9.dp))
 
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(shortcuts.filter { it.title.contains(query, true) }) { item ->
-                            Column(
-                                Modifier.fillMaxWidth()
-                                    .background(Panel, RoundedCornerShape(17.dp))
-                                    .clickable {
-                                        try {
-                                            context.startActivity(item.intent())
-                                        } catch (_: Exception) {
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "Приложение недоступно",
-                                                android.widget.Toast.LENGTH_SHORT
-                                            ).show()
+                    if (visibleHomeApps.isEmpty()) {
+                        Column(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text("На рабочем столе пока пусто", color = Color.White, fontSize = 15.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Открой «Приложения» и добавь значки в избранное.",
+                                color = Grey,
+                                fontSize = 11.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(visibleHomeApps, key = { it.packageName }) { app ->
+                                DesktopAppTile(
+                                    app = app,
+                                    showLabel = showAppLabels,
+                                    editMode = editHomeApps,
+                                    isDragging = draggingPackage == app.packageName,
+                                    itemBounds = itemBounds,
+                                    onDragStart = {
+                                        draggingPackage = app.packageName
+                                        dragCenter = itemBounds[app.packageName]?.center ?: Offset.Zero
+                                        lastDragTarget = app.packageName
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragCenter += amount
+                                        val target = itemBounds.entries.firstOrNull { entry ->
+                                            entry.key != app.packageName && entry.value.contains(dragCenter)
+                                        }?.key
+                                        if (target != null && target != lastDragTarget) {
+                                            val current = draggingPackage
+                                            if (current != null) moveHomeApp(current, target)
+                                            lastDragTarget = target
                                         }
-                                    }
-                                    .padding(vertical = 15.dp, horizontal = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(item.glyph, color = Blue, fontSize = 25.sp)
-                                if (showAppLabels) {
-                                    Spacer(Modifier.height(7.dp))
-                                    Text(item.title, color = Color.White, fontSize = 10.sp, maxLines = 1)
-                                }
+                                    },
+                                    onDragEnd = {
+                                        draggingPackage = null
+                                        lastDragTarget = null
+                                    },
+                                    onClick = { launchInstalledApp(context, app) }
+                                )
                             }
                         }
                     }
@@ -293,8 +520,15 @@ private fun HomeScreen() {
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        DockButton("⌂", "Главная") { query = ""; currentPage = "home" }
-                        DockButton("▦", "Приложения") { query = ""; currentPage = "home" }
+                        DockButton("⌂", "Главная") {
+                            currentPage = "home"
+                            query = ""
+                        }
+                        DockButton("▦", "Приложения") {
+                            currentPage = "apps"
+                            query = ""
+                            editHomeApps = false
+                        }
                         DockButton("▣", "Блокировка") { isLocked = true }
                         DockButton("⚙", "Настройки") { currentPage = "settings" }
                     }
@@ -320,6 +554,181 @@ private fun HomeScreen() {
                     context.startActivity(Intent(Settings.ACTION_SETTINGS))
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun AppIcon(app: InstalledApp, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier,
+        factory = { viewContext ->
+            ImageView(viewContext).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageDrawable(app.icon)
+            }
+        },
+        update = { imageView -> imageView.setImageDrawable(app.icon) }
+    )
+}
+
+@Composable
+private fun DesktopAppTile(
+    app: InstalledApp,
+    showLabel: Boolean,
+    editMode: Boolean,
+    isDragging: Boolean,
+    itemBounds: SnapshotStateMap<String, Rect>,
+    onDragStart: () -> Unit,
+    onDrag: (androidx.compose.ui.input.pointer.PointerInputChange, Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onClick: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .onGloballyPositioned { itemBounds[app.packageName] = it.boundsInRoot() }
+            .pointerInput(app.packageName, editMode) {
+                if (editMode) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { onDragStart() },
+                        onDrag = { change, amount -> onDrag(change, amount) },
+                        onDragEnd = onDragEnd,
+                        onDragCancel = onDragEnd
+                    )
+                }
+            }
+            .alpha(if (isDragging) 0.55f else 1f)
+            .background(
+                if (editMode) Color(0xFF243451) else Panel,
+                RoundedCornerShape(16.dp)
+            )
+            .clickable(enabled = !editMode, onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AppIcon(app, Modifier.size(42.dp))
+        if (showLabel) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                app.title,
+                color = Color.White,
+                fontSize = 9.sp,
+                maxLines = 1,
+                textAlign = TextAlign.Center
+            )
+        }
+        if (editMode) {
+            Spacer(Modifier.height(4.dp))
+            Text("⋮⋮", color = Blue, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun AppDrawerScreen(
+    apps: List<InstalledApp>,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    favoritePackages: Set<String>,
+    onToggleFavorite: (String) -> Unit,
+    onLaunch: (InstalledApp) -> Unit,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "‹",
+                color = Blue,
+                fontSize = 32.sp,
+                modifier = Modifier.clickable(onClick = onBack).padding(end = 10.dp)
+            )
+            Column(Modifier.weight(1f)) {
+                Text("КАТАЛОГ", color = Grey, fontSize = 10.sp, letterSpacing = 2.sp)
+                Text("Все приложения", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                "↻",
+                color = Blue,
+                fontSize = 23.sp,
+                modifier = Modifier.clickable(onClick = onRefresh).padding(9.dp)
+            )
+        }
+
+        Spacer(Modifier.height(17.dp))
+        Row(
+            Modifier.fillMaxWidth()
+                .background(Panel, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("⌕", color = Blue, fontSize = 22.sp)
+            Spacer(Modifier.width(8.dp))
+            BasicTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp),
+                decorationBox = { field ->
+                    if (searchQuery.isEmpty()) Text("Поиск по приложениям", color = Grey, fontSize = 13.sp)
+                    field()
+                }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            apps.size.toString() + " приложений • Нажми ☆, чтобы добавить на рабочий стол",
+            color = Grey,
+            fontSize = 10.sp
+        )
+        Spacer(Modifier.height(10.dp))
+
+        if (apps.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Приложения не найдены", color = Grey, fontSize = 14.sp)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(apps, key = { it.packageName }) { app ->
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(Panel, RoundedCornerShape(15.dp))
+                            .clickable { onLaunch(app) }
+                            .padding(vertical = 11.dp, horizontal = 3.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        AppIcon(app, Modifier.size(40.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            app.title,
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            minLines = 2
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            if (favoritePackages.contains(app.packageName)) "★" else "☆",
+                            color = Blue,
+                            fontSize = 17.sp,
+                            modifier = Modifier.clickable { onToggleFavorite(app.packageName) }
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -390,6 +799,10 @@ private fun NexusSettingsScreen(
     isHomeLauncher: Boolean,
     showAppLabels: Boolean,
     onShowLabelsChange: (Boolean) -> Unit,
+    showNotesWidget: Boolean,
+    onShowNotesChange: (Boolean) -> Unit,
+    appCount: Int,
+    onRefreshApps: () -> Unit,
     onSetAsLauncher: () -> Unit,
     onOpenSystemSettings: () -> Unit,
     onBack: () -> Unit
@@ -409,91 +822,120 @@ private fun NexusSettingsScreen(
             )
             Column {
                 Text("НАСТРОЙКИ", color = Grey, fontSize = 10.sp, letterSpacing = 2.sp)
-                Text("NEXUS OS", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Text("NEXUS", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        Spacer(Modifier.height(25.dp))
+        Spacer(Modifier.height(20.dp))
         Text("ОБОЛОЧКА", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(8.dp))
         Column(
             Modifier.fillMaxWidth()
                 .background(Panel, RoundedCornerShape(18.dp))
-                .padding(16.dp)
+                .padding(15.dp)
         ) {
             Text(
-                if (isHomeLauncher) "NEXUS OS выбрана по умолчанию" else "NEXUS OS не выбрана по умолчанию",
+                if (isHomeLauncher) "Выбрана по умолчанию" else "Не выбрана по умолчанию",
                 color = Color.White,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
-                "Настройка главного экрана Android",
-                color = Grey,
-                fontSize = 11.sp
-            )
-            Spacer(Modifier.height(13.dp))
-            Text(
-                if (isHomeLauncher) "ОТКРЫТЬ НАСТРОЙКИ ОБОЛОЧКИ" else "СДЕЛАТЬ NEXUS ГЛАВНЫМ ЭКРАНОМ",
+                if (isHomeLauncher) "ОТКРЫТЬ НАСТРОЙКИ ОБОЛОЧКИ" else "СДЕЛАТЬ ГЛАВНЫМ ЭКРАНОМ",
                 modifier = Modifier.fillMaxWidth()
                     .background(Color(0xFF354A7C), RoundedCornerShape(12.dp))
                     .clickable(onClick = onSetAsLauncher)
-                    .padding(13.dp),
+                    .padding(12.dp),
                 color = Color.White,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
         }
 
-        Spacer(Modifier.height(22.dp))
-        Text("ГЛАВНЫЙ ЭКРАН", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
-        Spacer(Modifier.height(9.dp))
-        Row(
-            Modifier.fillMaxWidth()
-                .background(Panel, RoundedCornerShape(18.dp))
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Названия приложений", color = Color.White, fontSize = 14.sp)
-                Text("Показывать подписи под значками", color = Grey, fontSize = 10.sp)
-            }
-            Switch(
-                checked = showAppLabels,
-                onCheckedChange = onShowLabelsChange,
-                colors = SwitchDefaults.colors(checkedThumbColor = Blue, checkedTrackColor = Color(0xFF354A7C))
-            )
-        }
+        Spacer(Modifier.height(17.dp))
+        Text("РАБОЧИЙ СТОЛ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+        Spacer(Modifier.height(8.dp))
+        SettingsSwitchRow(
+            title = "Подписи приложений",
+            subtitle = "Показывать названия под значками",
+            checked = showAppLabels,
+            onCheckedChange = onShowLabelsChange
+        )
+        Spacer(Modifier.height(8.dp))
+        SettingsSwitchRow(
+            title = "Виджет заметок",
+            subtitle = "Показывать заметку на главном экране",
+            checked = showNotesWidget,
+            onCheckedChange = onShowNotesChange
+        )
 
-        Spacer(Modifier.height(22.dp))
-        Text("СИСТЕМА", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(17.dp))
+        Text("ПРИЛОЖЕНИЯ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+        Spacer(Modifier.height(8.dp))
         SettingAction(
-            title = "Системные настройки Android",
+            title = appCount.toString() + " приложений обнаружено",
+            subtitle = "Обновить каталог установленных приложений",
+            action = onRefreshApps
+        )
+
+        Spacer(Modifier.height(17.dp))
+        Text("СИСТЕМА", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
+        Spacer(Modifier.height(8.dp))
+        SettingAction(
+            title = "Настройки Android",
             subtitle = "Сеть, экран, звук и разрешения",
             action = onOpenSystemSettings
         )
-        Spacer(Modifier.height(22.dp))
+
+        Spacer(Modifier.height(17.dp))
         Text("О ПРОЕКТЕ", color = Grey, fontSize = 10.sp, letterSpacing = 1.7.sp)
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(8.dp))
         Column(
             Modifier.fillMaxWidth()
                 .background(Panel, RoundedCornerShape(18.dp))
-                .padding(16.dp)
+                .padding(15.dp)
         ) {
-            Text("NEXUS OS", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("NEXUS", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
-            Text("Версия 0.3.0 • Android launcher prototype", color = Grey, fontSize = 10.sp)
-            Spacer(Modifier.height(8.dp))
+            Text("Версия 0.4.0 • Android launcher prototype", color = Grey, fontSize = 10.sp)
+            Spacer(Modifier.height(7.dp))
             Text(
-                "NEXUS OS — оболочка главного экрана Android, а не отдельная операционная система.",
+                "Оболочка главного экрана Android. Не заменяет ядро или саму операционную систему.",
                 color = Grey,
-                fontSize = 11.sp,
-                lineHeight = 16.sp
+                fontSize = 10.sp,
+                lineHeight = 14.sp
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(Panel, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 12.sp)
+            Text(subtitle, color = Grey, fontSize = 9.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Blue,
+                checkedTrackColor = Color(0xFF354A7C)
+            )
+        )
     }
 }
 
@@ -507,15 +949,15 @@ private fun SettingAction(
         Modifier.fillMaxWidth()
             .background(Panel, RoundedCornerShape(16.dp))
             .clickable(onClick = action)
-            .padding(16.dp),
+            .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
-            Text(subtitle, color = Grey, fontSize = 10.sp)
+            Text(subtitle, color = Grey, fontSize = 9.sp)
         }
-        Text("›", color = Blue, fontSize = 25.sp)
+        Text("›", color = Blue, fontSize = 23.sp)
     }
 }
 
@@ -530,7 +972,7 @@ private fun LockScreen(time: String, day: String, onUnlock: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("NEXUS OS", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
+        Text("NEXUS", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp)
         Spacer(Modifier.height(34.dp))
         Text(time, color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.ExtraLight, letterSpacing = (-4).sp)
         Text(day, color = Grey, fontSize = 15.sp)
@@ -574,9 +1016,7 @@ private fun QuickSettingsPanel(
     onClose: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.58f))
-    ) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.58f))) {
         Column(
             Modifier.align(Alignment.TopCenter)
                 .fillMaxWidth()
