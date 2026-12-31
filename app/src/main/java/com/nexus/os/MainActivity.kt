@@ -309,9 +309,10 @@ private fun HomeScreen() {
     val visibleDrawerApps = installedApps.filter { it.title.contains(query, true) }
 
     BackHandler(
-        enabled = showQuickSettings || currentPage != "home" || editHomeApps
+        enabled = isLocked || showQuickSettings || currentPage != "home" || editHomeApps
     ) {
         when {
+            isLocked -> Unit
             showQuickSettings -> showQuickSettings = false
             editHomeApps -> editHomeApps = false
             currentPage != "home" -> {
